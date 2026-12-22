@@ -383,6 +383,18 @@ The data folder follows the XDG directories (`~/.config/codenotch`), and provide
 found at their Linux paths: `~/.claude`, `~/.codex`, `~/.grok`,
 `~/.config/Cursor/User/globalStorage/state.vscdb`.
 
+#### omp
+
+If [omp](https://github.com/can1357/oh-my-pi) has a GitHub Copilot or OpenCode Go account, those
+rings show what `omp usage` reports for it, in preference to the `gh` or OpenCode login. To have the
+ring of the model in use spin while omp works, and pulse while it waits on a question or an
+approval, install the extension and restart omp:
+
+```sh
+mkdir -p ~/.omp/agent/extensions
+cp omp/codenotch.ts ~/.omp/agent/extensions/
+```
+
 What does not work yet, and degrades quietly rather than misbehaving:
 
 | Feature | Why |

@@ -397,6 +397,9 @@ fn windows_from(v: &serde_json::Value) -> Vec<LimitWindow> {
 // ---------------- Putting it together ----------------
 
 fn read_once() -> UsageSnapshot {
+    if let Some(snap) = crate::omp::reading("opencode") {
+        return snap;
+    }
     let mut snap = UsageSnapshot::default();
     let held_until = BACKOFF_UNTIL.load(std::sync::atomic::Ordering::Relaxed);
     let now = now_ms();
@@ -493,7 +496,8 @@ pub fn start(app: AppHandle) {
             let snap = st.opencode.lock().unwrap().clone();
             let _ = app.emit("opencode", &snap);
         }
-        if !present() {
+        let available = || present() || crate::omp::reading("opencode").is_some();
+        if !available() {
             broadcast(&app, UsageSnapshot { status: "absent".into(), ..Default::default() });
             loop {
                 for _ in 0..600 {
@@ -502,7 +506,7 @@ pub fn start(app: AppHandle) {
                     }
                     std::thread::sleep(Duration::from_secs(1));
                 }
-                if present() {
+                if available() {
                     break;
                 }
             }

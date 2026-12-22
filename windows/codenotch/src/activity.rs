@@ -20,6 +20,9 @@
 //!   - OpenCode: `time_updated` on a non-idle `session_v2` row in opencode.db, touched within the
 //!     last 2 minutes = working; the card names the session, its model and its recorded cost.
 //!
+//! omp sessions report themselves through `windows/omp/codenotch.ts` (see omp.rs), under the ring of
+//! the provider whose model they run.
+//!
 //! Polled every 2 s (upstream cadence), broadcast only on change. Cost discipline: database
 //! connections stay open, nothing is re-queried unless the file's mtime changed, the rollout tail
 //! is re-read only when its mtime changed, PowerShell runs only occasionally to find the network
@@ -607,6 +610,7 @@ fn presence() -> Presence {
 fn read_all(p: Presence, ctx: &mut Ctx) -> Vec<Activity> {
     let mut all = Vec::new();
     all.extend(claude_activity());
+    all.extend(crate::omp::activity());
     if p.cursor {
         all.extend(cursor_activity(ctx));
     }

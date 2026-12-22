@@ -396,6 +396,9 @@ fn fetch_once(token: &str) -> Result<serde_json::Value, FetchErr> {
 }
 
 fn read_once(prev: &UsageSnapshot) -> UsageSnapshot {
+    if let Some(snap) = crate::omp::reading("copilot") {
+        return snap;
+    }
     let mut snap = prev.clone();
     let Some(creds) = read_credentials() else {
         snap.status = "needsAuth".into();
@@ -464,11 +467,12 @@ pub fn start(app: AppHandle) {
             let snap = st.copilot.lock().unwrap().clone();
             let _ = app.emit("copilot", &snap);
         }
-        if !present() {
+        let available = || present() || crate::omp::reading("copilot").is_some();
+        if !available() {
             broadcast(&app, UsageSnapshot { status: "absent".into(), ..Default::default() });
             loop {
-                sleep_interruptible(600); // GitHub CLI is not installed: look again every 10 minutes
-                if present() {
+                sleep_interruptible(600); // No GitHub CLI or omp account: look again every 10 minutes
+                if available() {
                     break;
                 }
             }

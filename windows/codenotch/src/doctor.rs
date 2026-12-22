@@ -81,6 +81,7 @@ pub fn run() -> String {
     o += &format!("  {}\n", crate::copilot::probe());
     o += &format!("  {}\n", crate::glm::probe());
     o += &format!("  {}\n", crate::opencode::probe());
+    o += &format!("  {}\n", crate::omp::probe());
     o += &format!("  {}\n", crate::qoder::probe());
     o += &format!("  {}\n", crate::mistral::probe());
     o += &format!("  {}\n", crate::workbuddy::probe());

@@ -37,6 +37,7 @@ mod commandcode;
 mod qoder;
 mod mistral;
 mod workbuddy;
+mod omp;
 mod agy_cli;
 mod glyphs;
 mod trayicon;
