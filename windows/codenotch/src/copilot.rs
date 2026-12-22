@@ -110,7 +110,8 @@ pub fn hosts_path() -> Option<PathBuf> {
 }
 
 /// Candidates in order: the MSI's Program Files install, the per-user installers, winget's
-/// link directory, scoop, then `gh.exe` on PATH. No `.cmd` wrapper is ever launched.
+/// link directory, scoop, then `gh` (`gh.exe` on Windows) on PATH. No `.cmd` wrapper is ever
+/// launched.
 pub fn find_executable() -> Option<PathBuf> {
     let mut cands: Vec<PathBuf> = Vec::new();
     for var in ["ProgramFiles", "ProgramFiles(x86)"] {
@@ -126,8 +127,9 @@ pub fn find_executable() -> Option<PathBuf> {
         cands.push(h.join("scoop").join("shims").join("gh.exe"));
     }
     if let Some(path) = std::env::var_os("PATH") {
+        let name = format!("gh{}", std::env::consts::EXE_SUFFIX);
         for dir in std::env::split_paths(&path) {
-            cands.push(dir.join("gh.exe"));
+            cands.push(dir.join(&name));
         }
     }
     cands.into_iter().find(|p| p.is_file())
@@ -140,7 +142,7 @@ pub fn present() -> bool {
 }
 
 /// `gh auth token --hostname github.com`, hidden, bounded by `GH_TIMEOUT`. The CLI reads the token
-/// back out of Credential Manager; nothing here can make it sign in.
+/// back out of the system keyring (Credential Manager on Windows); nothing here can make it sign in.
 fn gh_token() -> Option<String> {
     use std::process::{Command, Stdio};
     let exe = find_executable()?;
@@ -250,7 +252,7 @@ pub fn probe() -> String {
     };
     let cli = match find_executable() {
         Some(p) => format!("gh at {}", p.display()),
-        None => "gh.exe not found".into(),
+        None => "gh not found".into(),
     };
     let env = if env_token().is_some() { "GH_TOKEN/GITHUB_TOKEN set" } else { "no environment token" };
     match read_credentials() {
