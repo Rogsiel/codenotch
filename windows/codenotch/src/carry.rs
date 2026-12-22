@@ -7,7 +7,7 @@
 //! overlay over the whole work area, following the pointer's place on a spring, while the notch's
 //! page empties itself. Let go, it comes to rest, and the notch window is put down exactly there.
 
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -195,6 +195,33 @@ pub fn place(x: f64, y: f64, track: &BorderTrack, reading: Reading) -> f64 {
     }
 }
 
+/// The pointer as the carry last read it, and how far along the border the notch is held from it
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    edge: Edge,
+    read: Reading,
+    grip: f64,
+}
+
+impl Hold {
+    /// Where the notch belongs for a pointer now at (x, y)
+    fn follow(&mut self, x: f64, y: f64, track: &BorderTrack) -> f64 {
+        self.edge = sticky_edge(self.edge, x, y, track);
+        let now = reading(x, y, track, self.edge);
+        if now != self.read {
+            self.grip = match (self.read, now) {
+                // Straight from one edge to another is a cut across the screen, not a way round a
+                // corner: the offset from the old edge means nothing there, so the notch comes to the pointer
+                (Reading::Edge(_), Reading::Edge(_)) => 0.0,
+                // A new way of reading the pointer's place moves that place, so the grip takes it up
+                _ => self.grip + track.signed(place(x, y, track, self.read) - place(x, y, track, now)),
+            };
+            self.read = now;
+        }
+        track.wrapped(place(x, y, track, now) + self.grip)
+    }
+}
+
 // ---------------- the carry ----------------
 
 pub const LABEL: &str = "carry";
@@ -265,6 +292,87 @@ fn wait_for(flag: &AtomicU32, seq: u32, ms: u64) -> bool {
     false
 }
 
+/// The notch page's own account of the pointer while its button is held, as fractions of its window:
+/// what Linux follows, where a client cannot ask where the pointer is.
+static POINTER: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+static HELD: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn carry_pointer(x: f64, y: f64, held: bool) {
+    if x.is_finite() && y.is_finite() {
+        *POINTER.lock().unwrap() = (x, y);
+    }
+    HELD.store(held, SeqCst);
+}
+
+/// Where the notch window is and where the pointer is, in the desktop's physical pixels
+enum Hand {
+    /// Asked of the system
+    System(tauri::WebviewWindow),
+    /// A layer surface, which has no position to ask for: worked out from where it was anchored
+    #[cfg(target_os = "linux")]
+    Layer { x: f64, y: f64, w: f64, h: f64 },
+}
+
+impl Hand {
+    /// The notch window's middle
+    fn middle(&self) -> Option<(f64, f64)> {
+        match self {
+            Hand::System(notch) => {
+                let (pos, win) = (notch.outer_position().ok()?, notch.outer_size().ok()?);
+                Some((pos.x as f64 + win.width as f64 / 2.0, pos.y as f64 + win.height as f64 / 2.0))
+            }
+            #[cfg(target_os = "linux")]
+            &Hand::Layer { x, y, w, h } => Some((x + w / 2.0, y + h / 2.0)),
+        }
+    }
+
+    fn pointer(&self, app: &AppHandle) -> Option<(f64, f64)> {
+        match self {
+            Hand::System(_) => app.cursor_position().ok().map(|c| (c.x, c.y)),
+            #[cfg(target_os = "linux")]
+            &Hand::Layer { x, y, w, h } => {
+                let (fx, fy) = *POINTER.lock().unwrap();
+                Some((x + fx * w, y + fy * h))
+            }
+        }
+    }
+
+    fn held(&self) -> bool {
+        match self {
+            Hand::System(_) => crate::left_button_down(),
+            #[cfg(target_os = "linux")]
+            Hand::Layer { .. } => HELD.load(SeqCst),
+        }
+    }
+}
+
+/// On a layer-shell compositor the usable area is what a surface anchored to all four edges is
+/// given, which only putting the overlay there tells: it goes into `mon`'s work area.
+#[cfg(target_os = "linux")]
+fn cover(app: &AppHandle, mon: &mut crate::Screen) {
+    if !crate::linux_layer::active() {
+        return;
+    }
+    let Some(w) = app.get_webview_window(LABEL).or_else(|| build(app, mon)) else { return };
+    let logical = |v: i32| (v as f64 / mon.scale).round() as i32;
+    match crate::linux_layer::cover(&w, (logical(mon.x), logical(mon.y))) {
+        Some((uw, uh)) => {
+            mon.work = (mon.x, mon.y, (uw as f64 * mon.scale).round() as i32, (uh as f64 * mon.scale).round() as i32);
+        }
+        None => crate::applog("carry: the overlay was given no size"),
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn cover(_: &AppHandle, _: &mut crate::Screen) {}
+
+fn layered() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux_layer::active();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// Alt+drag on the pill. The page empties once the overlay has the notch drawn; from then on the
 /// pointer is followed here and its place on the border sent to the overlay, until the button comes up.
 #[tauri::command]
@@ -283,9 +391,6 @@ fn run(app: &AppHandle, shape: serde_json::Value) {
     let (Some(start), Some(notch)) = (crate::target_screen(app), app.get_webview_window("notch")) else {
         return;
     };
-    let (Ok(pos), Ok(win), Ok(cur)) = (notch.outer_position(), notch.outer_size(), app.cursor_position()) else {
-        return;
-    };
     let from = Edge::parse(&{
         let st = app.state::<crate::AppState>();
         let c = st.cfg.lock().unwrap();
@@ -293,14 +398,35 @@ fn run(app: &AppHandle, shape: serde_json::Value) {
     });
     let size = crate::ui_scale(app);
     let mut mon = start.clone();
+    cover(app, &mut mon);
+    #[cfg(target_os = "linux")]
+    let hand = if layered() {
+        let ((lw, lh), along) = crate::layer_notch(app, &mon, from.as_str());
+        let (_, _, aw, ah) = mon.area();
+        let (aw, ah) = ((aw as f64 / mon.scale).round() as i32, (ah as f64 / mon.scale).round() as i32);
+        let (x, y) = match from {
+            Edge::Left => (0, along.origin(ah, lh)),
+            Edge::Right => (aw - lw, along.origin(ah, lh)),
+            Edge::Top => (along.origin(aw, lw), 0),
+            Edge::Bottom => (along.origin(aw, lw), ah - lh),
+        };
+        let physical = |v: i32| v as f64 * mon.scale;
+        Hand::Layer { x: mon.x as f64 + physical(x), y: mon.y as f64 + physical(y), w: physical(lw), h: physical(lh) }
+    } else {
+        Hand::System(notch)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let hand = Hand::System(notch);
+    let (Some((mx, my)), Some(cur)) = (hand.middle(), hand.pointer(app)) else {
+        return hide(app);
+    };
     let mut track = track_of(&mon);
     // The notch is centred in its window along the edge, so the window's middle is the notch's
-    let (mx, my) = local(&mon, pos.x as f64 + win.width as f64 / 2.0, pos.y as f64 + win.height as f64 / 2.0);
+    let (mx, my) = local(&mon, mx, my);
     let middle = track.position_on(from, mx, my);
-    let (px, py) = local(&mon, cur.x, cur.y);
-    let mut pointer_edge = from;
-    let mut read = reading(px, py, &track, from);
-    let mut grip = track.signed(middle - place(px, py, &track, read));
+    let (px, py) = local(&mon, cur.0, cur.1);
+    let read = reading(px, py, &track, from);
+    let mut hold = Hold { edge: from, read, grip: track.signed(middle - place(px, py, &track, read)) };
 
     let seq = SEQ.fetch_add(1, SeqCst) + 1;
     *LANDED.lock().unwrap() = None;
@@ -323,36 +449,29 @@ fn run(app: &AppHandle, shape: serde_json::Value) {
 
     let all = crate::screens(app);
     let mut last = middle;
-    while crate::left_button_down() {
-        if let Ok(cur) = app.cursor_position() {
-            if let Some(s) = crate::screen_at(&all, cur.x, cur.y)
-                .filter(|s| !crate::same_screen(s, &mon) && beyond(&mon, cur.x, cur.y) / s.scale >= CROSS)
+    while hand.held() {
+        if let Some((cx, cy)) = hand.pointer(app) {
+            if let Some(s) = crate::screen_at(&all, cx, cy)
+                .filter(|s| !crate::same_screen(s, &mon) && beyond(&mon, cx, cy) / s.scale >= CROSS)
             {
                 // Onto another screen: there is no border between the two to travel, so it arrives
                 // under the pointer on the edge nearest it
                 mon = s.clone();
+                cover(app, &mut mon);
                 track = track_of(&mon);
-                let (px, py) = local(&mon, cur.x, cur.y);
-                pointer_edge = sticky_edge(pointer_edge, px, py, &track);
-                read = reading(px, py, &track, pointer_edge);
-                grip = 0.0;
-                last = place(px, py, &track, read);
+                let (px, py) = local(&mon, cx, cy);
+                hold.edge = sticky_edge(hold.edge, px, py, &track);
+                hold.read = reading(px, py, &track, hold.edge);
+                hold.grip = 0.0;
+                last = place(px, py, &track, hold.read);
                 if let Some(init) = CURRENT.lock().unwrap().as_mut() {
                     (init.w, init.h, init.place, init.reach) = (track.width, track.height, last, reach_on(&mon, size));
                 }
                 relocate(app, &mon);
                 continue;
             }
-            let (px, py) = local(&mon, cur.x, cur.y);
-            let edge = sticky_edge(pointer_edge, px, py, &track);
-            let now = reading(px, py, &track, edge);
-            // A new way of reading the pointer's place moves that place, so the grip takes it up
-            if now != read {
-                grip += track.signed(place(px, py, &track, read) - place(px, py, &track, now));
-                read = now;
-            }
-            pointer_edge = edge;
-            let target = track.wrapped(place(px, py, &track, read) + grip);
+            let (px, py) = local(&mon, cx, cy);
+            let target = hold.follow(px, py, &track);
             if (target - last).abs() > 0.01 {
                 last = target;
                 let _ = app.emit_to(LABEL, "carry_target", target);
@@ -383,11 +502,19 @@ fn land(app: &AppHandle, start: &crate::Screen, mon: &crate::Screen, track: &Bor
     // Through `along_at`, which `edge_origin` is tested to read back exactly
     let (ax, ay, aw, ah) = mon.area();
     let from_start = (along * mon.scale).round() as i32;
-    let ratio = if edge.is_vertical() {
+    #[allow(unused_mut)]
+    let mut ratio = if edge.is_vertical() {
         crate::along_at(ay + from_start, 0, ay, ah)
     } else {
         crate::along_at(ax + from_start, 0, ax, aw)
     };
+    #[cfg(target_os = "linux")]
+    if layered() {
+        let logical = |v: i32| (v as f64 / mon.scale).round() as i32;
+        let ((lw, lh), _) = crate::layer_notch(app, mon, edge.as_str());
+        let (usable, span, len) = if edge.is_vertical() { (logical(ah), logical(mon.h), lh) } else { (logical(aw), logical(mon.w), lw) };
+        ratio = crate::linux_layer::Along::ratio(along.round() as i32 - len / 2, usable, span, len);
+    }
     let mut crossed = !crate::same_screen(mon, start);
     // As the move handle's carry does: a screen Windows will not name cannot be remembered, and saving
     // `None` would mean the primary, so the notch keeps to the screen it came from
@@ -422,11 +549,22 @@ fn land(app: &AppHandle, start: &crate::Screen, mon: &crate::Screen, track: &Bor
 
 fn show(app: &AppHandle, screen: &crate::Screen) {
     if let Some(w) = app.get_webview_window(LABEL) {
-        pin(&w, screen);
+        // A layer surface is where `cover` put it
+        if !layered() {
+            pin(&w, screen);
+        }
         let _ = w.emit_to(LABEL, "carry_init", CURRENT.lock().unwrap().clone());
         let _ = w.show();
         return;
     }
+    if let Some(w) = build(app, screen) {
+        pin(&w, screen);
+        let _ = w.set_ignore_cursor_events(true);
+        let _ = w.show();
+    }
+}
+
+fn build(app: &AppHandle, screen: &crate::Screen) -> Option<tauri::WebviewWindow> {
     let (ax, ay, aw, ah) = screen.area();
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("carry.html".into()))
         .title("Codenotch carry")
@@ -440,15 +578,11 @@ fn show(app: &AppHandle, screen: &crate::Screen) {
         .focused(false)
         .focusable(false)
         .resizable(false)
+        // Shown once it is where it goes: a layer surface takes its role before it is first shown
+        .visible(false)
         .theme(crate::theme_choice(app))
         .initialization_script(crate::theme_script(crate::resolved_theme(app)));
-    match builder.build() {
-        Ok(w) => {
-            pin(&w, screen);
-            let _ = w.set_ignore_cursor_events(true);
-        }
-        Err(e) => crate::applog(&format!("carry overlay: {e}")),
-    }
+    builder.build().map_err(|e| crate::applog(&format!("carry overlay: {e}"))).ok()
 }
 
 /// Pinned in physical pixels, as the drop zones are: the builder's logical figures are converted
@@ -468,6 +602,11 @@ fn pin(w: &tauri::WebviewWindow, screen: &crate::Screen) {
 /// Onto another screen: hidden while it goes, so the resize Windows makes for a new scale is not seen.
 fn relocate(app: &AppHandle, screen: &crate::Screen) {
     let Some(w) = app.get_webview_window(LABEL) else { return show(app, screen) };
+    // `cover` has already moved a layer surface
+    if layered() {
+        let _ = w.emit_to(LABEL, "carry_init", CURRENT.lock().unwrap().clone());
+        return;
+    }
     let _ = w.hide();
     pin(&w, screen);
     let _ = w.emit_to(LABEL, "carry_init", CURRENT.lock().unwrap().clone());
@@ -552,6 +691,36 @@ mod tests {
         let p = TRACK.perimeter();
         assert!((TRACK.wrapped(-10.0) - (p - 10.0)).abs() < 0.001);
         assert!((TRACK.wrapped(p + 10.0) - 10.0).abs() < 0.001);
+    }
+
+    /// The notch held `grip` from a pointer on the right-hand edge, moved in small steps through `points`
+    fn carried(points: &[(f64, f64)]) -> (Edge, f64) {
+        let (x, y) = points[0];
+        let mut hold = Hold { edge: Edge::Right, read: Reading::Edge(Edge::Right), grip: -250.0 };
+        let mut at = TRACK.position_on(Edge::Right, x, y);
+        for leg in points.windows(2) {
+            for i in 1..=200 {
+                let t = i as f64 / 200.0;
+                at = hold.follow(leg[0].0 + (leg[1].0 - leg[0].0) * t, leg[0].1 + (leg[1].1 - leg[0].1) * t, &TRACK);
+            }
+        }
+        TRACK.place_at(at)
+    }
+
+    #[test]
+    fn dragged_straight_across_the_screen_it_lands_by_the_pointer() {
+        for (end, edge, along) in [((10.0, 400.0), Edge::Left, 400.0), ((600.0, 10.0), Edge::Top, 600.0), ((600.0, 1160.0), Edge::Bottom, 600.0)] {
+            let (got, at) = carried(&[(1790.0, 700.0), end]);
+            assert_eq!(got, edge, "dragged to {end:?}");
+            assert!((at - along).abs() < 1.0, "dragged to {end:?}, landed {at} along {edge:?}");
+        }
+    }
+
+    #[test]
+    fn along_the_border_it_keeps_the_offset_it_was_picked_up_with() {
+        let (edge, along) = carried(&[(1790.0, 700.0), (1790.0, 500.0)]);
+        assert_eq!(edge, Edge::Right);
+        assert!((along - 250.0).abs() < 1.0, "{along}");
     }
 
     #[test]

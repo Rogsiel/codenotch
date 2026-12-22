@@ -362,20 +362,21 @@ cargo build --release -p codenotch
 
 **Wayland does not let a client place its own windows**, and the notch has to sit on a
 screen edge. On compositors with layer-shell (Hyprland, Sway, niri, KDE) the notch is a
-layer surface: anchored to the edge, centred along it, on every workspace, and clickable
-only where it is drawn. No window rules are needed. GNOME has no layer-shell, so there it
-runs as an X11 client under XWayland.
+layer surface: anchored to the edge, on every workspace, and clickable only where it is
+drawn. No window rules are needed, and the six dots carry it round the screen's border as
+on Windows. GNOME has no layer-shell, so there it runs as an X11 client under XWayland,
+where it cannot be carried.
 
 `scripts/run-linux.sh` sets `GDK_BACKEND=x11` on GNOME, and unsets the library paths a
 shell started from a **snap** — Ubuntu's VS Code, for one — exports, which make a
 binary built against the system glibc die with
 `symbol lookup error: … undefined symbol: __libc_pthread_init`.
 
-`codenotch toggle` shows or hides the notch of the running app, for a compositor
-keybinding. In Hyprland's Lua config:
+`codenotch peek` opens one card with every reading of the running app, and closes it again,
+for a compositor keybinding. In Hyprland's Lua config:
 
 ```lua
-hl.bind("SUPER + C", hl.dsp.exec_cmd("codenotch toggle"))
+hl.bind("SUPER + C", hl.dsp.exec_cmd("codenotch peek"))
 ```
 
 The tray needs GNOME's *AppIndicator Support* extension, as every Tauri tray does there.
@@ -399,7 +400,7 @@ What does not work yet, and degrades quietly rather than misbehaving:
 
 | Feature | Why |
 |---|---|
-| Dragging the pill along its edge | Follows the mouse through `GetAsyncKeyState`; needs an X11 pointer query. |
+| Carrying the notch under XWayland (GNOME) | Follows the mouse through `GetAsyncKeyState`; needs an X11 pointer query. |
 | Seen-clears-it, and jumping back to the terminal | `focus.rs` reads the foreground window and the process tree through Toolhelp; `/proc` plus a window-manager call would replace it. |
 | Antigravity | Its credential is read from the Windows Credential Manager; libsecret is the equivalent. |
 | App icons taken from an installed `.exe` | The built-in provider SVGs cover every provider, so little is lost. |

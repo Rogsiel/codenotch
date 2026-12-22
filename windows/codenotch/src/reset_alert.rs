@@ -238,12 +238,15 @@ fn show_on_main(app: &AppHandle, event: ResetEvent, token: u64) -> Result<(), St
         crate::linux_layer::install(&window).map_err(|e| e.to_string())?;
         let logical = |v: f64| (v / screen.scale).round() as i32;
         let inset = if visible { logical(PILL_DEPTH * density) } else { 0 };
+        let ((nw, nh), along) = crate::layer_notch(app, &screen, &edge);
+        let along = if vertical { along.around(nh, logical(height as f64)) } else { along.around(nw, logical(width as f64)) };
         crate::linux_layer::place(
             &window,
             (logical(screen.x as f64), logical(screen.y as f64)),
             &edge,
             (logical(width as f64), logical(height as f64)),
             inset,
+            along,
         );
         return present(app, &window);
     }

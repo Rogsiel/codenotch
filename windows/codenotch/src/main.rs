@@ -346,6 +346,22 @@ fn work_insets(s: &Screen, x: i32, y: i32, ww: i32, wh: i32) -> [i32; 4] {
 /// The last insets pushed to the page, in its CSS px, for a page that asks before it was listening.
 static NOTCH_INSETS: Mutex<[f64; 4]> = Mutex::new([0.0; 4]);
 
+/// A layer-shell notch's logical size on `mon`, and where the saved place puts it along `edge`.
+#[cfg(target_os = "linux")]
+pub(crate) fn layer_notch(app: &AppHandle, mon: &Screen, edge: &str) -> ((i32, i32), linux_layer::Along) {
+    let logical = |v: i32| (v as f64 / mon.scale).round() as i32;
+    let (width, height) = notch_window_size(edge);
+    let size = ui_scale(app);
+    let len = (((width * size).round() as i32).min(logical(mon.w)), ((height * size).round() as i32).min(logical(mon.h)));
+    let ratio = app.state::<AppState>().cfg.lock().unwrap().along(edge);
+    let along = if config::edge_is_vertical(edge) {
+        linux_layer::Along::of(ratio, logical(mon.h), len.1)
+    } else {
+        linux_layer::Along::of(ratio, logical(mon.w), len.0)
+    };
+    (len, along)
+}
+
 /// Pins the notch to the configured edge of the configured monitor.
 /// The notch window's logical size for an edge.
 ///
@@ -394,12 +410,12 @@ pub fn place_notch(app: &AppHandle) {
         if linux_layer::active() {
             zoom_notch(&w, ms, size);
             let logical = |v: i32| (v as f64 / ms).round() as i32;
-            let (lw, lh) = (logical(target.width as i32), logical(target.height as i32));
-            linux_layer::place(&w, (logical(mon.x), logical(mon.y)), &edge, (lw, lh), 0);
+            let ((lw, lh), along) = layer_notch(app, &mon, &edge);
+            linux_layer::place(&w, (logical(mon.x), logical(mon.y)), &edge, (lw, lh), 0, along);
             let _ = w.emit("notch_edge", &edge);
             *NOTCH_INSETS.lock().unwrap() = [0.0; 4];
             let _ = w.emit("notch_insets", [0.0f64; 4]);
-            applog(&format!("notch placed build={BUILD}: layer-shell edge={edge} size=({lw}x{lh}) monitor={:?}", mon.name));
+            applog(&format!("notch placed build={BUILD}: layer-shell edge={edge} size=({lw}x{lh}) along={along:?} monitor={:?}", mon.name));
             return;
         }
         let _ = w.set_size(target);
@@ -1814,12 +1830,6 @@ pub fn keeps_open(app: &AppHandle) -> bool {
     !c.notch_on_hover
 }
 
-/// Shows or hides the notch, as its switch in Settings does.
-fn toggle_notch(app: &AppHandle) {
-    let flags = get_ui_flags(app.clone());
-    set_ui_flags(app.clone(), !flags.notch_visible, flags.tray_visible, None);
-}
-
 /// Puts the two switches into effect.
 pub fn apply_visibility(app: &AppHandle) {
     let (notch, tray_on, flags) = {
@@ -2318,9 +2328,9 @@ fn main() {
             if args.iter().any(|arg| arg == "--hook-start") {
                 return;
             }
-            // `codenotch toggle`, for a compositor keybinding
-            if args.iter().any(|arg| arg == "toggle") {
-                toggle_notch(app);
+            // `codenotch peek`, for a compositor keybinding: the usage card without the pointer
+            if args.iter().any(|arg| arg == "peek") {
+                let _ = app.emit_to("notch", "peek", ());
                 return;
             }
             // Opening Codenotch again while it runs brings Settings forward, as on the Mac: with the
@@ -2393,6 +2403,7 @@ fn main() {
             get_activity,
             open_data_dir,
             carry::begin_carry,
+            carry::carry_pointer,
             carry::get_carry,
             carry::carry_shown,
             carry::carry_landed,
