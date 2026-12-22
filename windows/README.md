@@ -354,20 +354,29 @@ and the rest of the port is portable Rust. Prerequisites on a Debian or Ubuntu m
 
 ```sh
 sudo apt install build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev \
-                 libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+                 libgtk-3-dev libgtk-layer-shell-dev libayatana-appindicator3-dev librsvg2-dev
 cargo build --release -p codenotch
 ./scripts/run-linux.sh          # pill appears on the right edge
 ./scripts/run-linux.sh doctor   # self-diagnosis, same as on Windows
 ```
 
-`scripts/run-linux.sh` exists because of two things the desktop does not do by itself.
 **Wayland does not let a client place its own windows**, and the notch has to sit on a
-screen edge, so it runs as an X11 client under XWayland. And a shell started from a
-**snap** — Ubuntu's VS Code, for one — exports that snap's library paths, which make a
+screen edge. On compositors with layer-shell (Hyprland, Sway, niri, KDE) the notch is a
+layer surface: anchored to the edge, centred along it, on every workspace, and clickable
+only where it is drawn. No window rules are needed. GNOME has no layer-shell, so there it
+runs as an X11 client under XWayland.
+
+`scripts/run-linux.sh` sets `GDK_BACKEND=x11` on GNOME, and unsets the library paths a
+shell started from a **snap** — Ubuntu's VS Code, for one — exports, which make a
 binary built against the system glibc die with
-`symbol lookup error: … undefined symbol: __libc_pthread_init`. The script unsets those
-and sets `GDK_BACKEND=x11`; launched from the desktop rather than such a shell, the
-binary runs on its own.
+`symbol lookup error: … undefined symbol: __libc_pthread_init`.
+
+`codenotch toggle` shows or hides the notch of the running app, for a compositor
+keybinding. In Hyprland's Lua config:
+
+```lua
+hl.bind("SUPER + C", hl.dsp.exec_cmd("codenotch toggle"))
+```
 
 The tray needs GNOME's *AppIndicator Support* extension, as every Tauri tray does there.
 The data folder follows the XDG directories (`~/.config/codenotch`), and providers are

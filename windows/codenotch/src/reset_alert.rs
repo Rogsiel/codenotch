@@ -152,7 +152,12 @@ fn show_on_main(app: &AppHandle, event: ResetEvent, token: u64) -> Result<(), St
         )
     };
     let vertical = config::edge_is_vertical(&edge);
-    let geometry = notch_geometry(app);
+    // A layer surface has no coordinates to measure the notch by, or to put the card at
+    #[cfg(target_os = "linux")]
+    let layered = crate::linux_layer::active();
+    #[cfg(not(target_os = "linux"))]
+    let layered = false;
+    let geometry = if layered { None } else { notch_geometry(app) };
     // The hidden notch window still sits at its old place on its edge, which is not where the user
     // looks once the taskbar strip stands in for it.
     let popup = if visible { None } else { crate::taskbar::popup_beside_strip(app, &event.provider, CARD_W, CARD_H, CARD_SIDE) };
@@ -227,6 +232,21 @@ fn show_on_main(app: &AppHandle, event: ResetEvent, token: u64) -> Result<(), St
             ((CARD_H * density).round() as u32).min(ah.max(1) as u32),
         ),
     };
+    // Anchored to the notch's edge, the pill's depth in, the compositor centres it beside the notch
+    #[cfg(target_os = "linux")]
+    if layered {
+        crate::linux_layer::install(&window).map_err(|e| e.to_string())?;
+        let logical = |v: f64| (v / screen.scale).round() as i32;
+        let inset = if visible { logical(PILL_DEPTH * density) } else { 0 };
+        crate::linux_layer::place(
+            &window,
+            (logical(screen.x as f64), logical(screen.y as f64)),
+            &edge,
+            (logical(width as f64), logical(height as f64)),
+            inset,
+        );
+        return present(app, &window);
+    }
     window
         .set_size(tauri::PhysicalSize::new(width, height))
         .map_err(|e| e.to_string())?;
@@ -275,6 +295,10 @@ fn show_on_main(app: &AppHandle, event: ResetEvent, token: u64) -> Result<(), St
         let _ = window.set_size(tauri::PhysicalSize::new(width, height));
         let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
     }
+    present(app, &window)
+}
+
+fn present(app: &AppHandle, window: &tauri::WebviewWindow) -> Result<(), String> {
     window.show().map_err(|e| e.to_string())?;
 
     let sound_on = app.state::<AppState>().cfg.lock().unwrap().reset_notification_sound;

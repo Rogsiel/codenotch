@@ -50,6 +50,8 @@ mod topmost;
 mod updater;
 #[cfg(target_os = "linux")]
 mod linux_pointer;
+#[cfg(target_os = "linux")]
+mod linux_layer;
 
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -386,12 +388,28 @@ pub fn place_notch(app: &AppHandle) {
             ((width * ms * size).round() as u32).min(mon.w.max(1) as u32),
             ((height * ms * size).round() as u32).min(mon.h.max(1) as u32),
         );
+        // A layer surface is anchored to its edge, not given coordinates
+        #[cfg(target_os = "linux")]
+        if linux_layer::active() {
+            zoom_notch(&w, ms, size);
+            let logical = |v: i32| (v as f64 / ms).round() as i32;
+            let (lw, lh) = (logical(target.width as i32), logical(target.height as i32));
+            linux_layer::place(&w, (logical(mon.x), logical(mon.y)), &edge, (lw, lh), 0);
+            let _ = w.emit("notch_edge", &edge);
+            *NOTCH_INSETS.lock().unwrap() = [0.0; 4];
+            let _ = w.emit("notch_insets", [0.0f64; 4]);
+            applog(&format!("notch placed build={BUILD}: layer-shell edge={edge} size=({lw}x{lh}) monitor={:?}", mon.name));
+            return;
+        }
         let _ = w.set_size(target);
         zoom_notch(&w, ms, size);
         // Position from the window's measured physical size — deriving it from the scale factor
         // pushed the window past the right edge at 125 % / 150 % (the ring's right side was clipped).
+        // GTK reports 0×0 until the window is mapped, which would put the origin off-screen.
         let (ww, wh) = w
             .outer_size()
+            .ok()
+            .filter(|s| s.width > 0 && s.height > 0)
             .map(|s| (s.width as i32, s.height as i32))
             .unwrap_or((target.width as i32, target.height as i32));
         let ratio = {
@@ -1795,6 +1813,12 @@ pub fn keeps_open(app: &AppHandle) -> bool {
     !c.notch_on_hover
 }
 
+/// Shows or hides the notch, as its switch in Settings does.
+fn toggle_notch(app: &AppHandle) {
+    let flags = get_ui_flags(app.clone());
+    set_ui_flags(app.clone(), !flags.notch_visible, flags.tray_visible, None);
+}
+
 /// Puts the two switches into effect.
 pub fn apply_visibility(app: &AppHandle) {
     let (notch, tray_on, flags) = {
@@ -2293,6 +2317,11 @@ fn main() {
             if args.iter().any(|arg| arg == "--hook-start") {
                 return;
             }
+            // `codenotch toggle`, for a compositor keybinding
+            if args.iter().any(|arg| arg == "toggle") {
+                toggle_notch(app);
+                return;
+            }
             // Opening Codenotch again while it runs brings Settings forward, as on the Mac: with the
             // tray icon hidden it is the way back. Logged too, for a rebuild that was not picked up.
             applog(&format!("single instance: another launch was refused; the running instance is build={BUILD} — quit it from the tray first if you just rebuilt"));
@@ -2443,6 +2472,11 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // Before anything places or shows the notch: the role cannot change afterwards
+            #[cfg(target_os = "linux")]
+            if let Some(w) = handle.get_webview_window("notch") {
+                linux_layer::install(&w)?;
+            }
             place_notch(&handle);
             // Before the notch is shown: a window shown on the system appearance and corrected
             // after paints the wrong one for a frame, which is a black flash under a light choice
@@ -2451,6 +2485,9 @@ fn main() {
                 #[cfg(target_os = "linux")]
                 linux_pointer::install(&w)?;
                 let _ = w.show();
+                // A window manager may ignore a position asked for before the window was mapped.
+                #[cfg(target_os = "linux")]
+                place_notch(&handle);
             }
             tray::setup(&handle)?;
             notchmenu::setup(&handle);

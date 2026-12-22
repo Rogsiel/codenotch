@@ -3,7 +3,8 @@
 #
 # Two things the desktop needs help with:
 #   * Wayland does not let a client place its own windows, and the notch has to
-#     sit on a screen edge — so it runs as an X11 client under XWayland.
+#     sit on a screen edge. Most compositors offer layer-shell for that, which the
+#     app uses by itself; GNOME does not, so there it runs under XWayland.
 #   * A shell started from a snap (VS Code, for one) exports that snap's library
 #     paths, and they break a binary built against the system glibc.
 set -eu
@@ -17,7 +18,10 @@ if [ ! -x "$bin" ]; then
   exit 1
 fi
 
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+  *GNOME*) export GDK_BACKEND=x11 ;;
+esac
+
 exec env -u LD_LIBRARY_PATH -u GTK_PATH -u GIO_MODULE_DIR -u GSETTINGS_SCHEMA_DIR \
          -u LOCPATH -u GDK_PIXBUF_MODULE_FILE -u GDK_PIXBUF_MODULEDIR \
-         GDK_BACKEND=x11 \
     "$bin" "$@"
